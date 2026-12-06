@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import stat
+import tempfile
+import unittest
+import zipfile
+from dataclasses import asdict, replace
+from pathlib import Path
+from unittest.mock import patch
+
+from libsdl3_build import package
+from libsdl3_build.config import SdlSource
+
+
+class PackageTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / "build").mkdir()
+        self.locked = SdlSource(
+            repository="https://github.com/libsdl-org/SDL.git",
+            tag="release-3.8.9",
+            version="3.8.9",
+            commit="a" * 40,
+            date="2025-01-02T03:04:05+00:00",
+        )
+        self.prefix = self.root / "prefix"
+        library_target = self.prefix / "lib" / "libSDL3.so.0.8.9"
+        library_target.parent.mkdir(parents=True, exist_ok=True)
+        library_target.write_text("SDL runtime fixture", encoding="utf-8")
+        (self.prefix / "lib" / "libSDL3.so.0").symlink_to("libSDL3.so.0.8.9")
+
+    def test_override_package_keeps_release_artifact_and_dependency_lock(self):
+        override = replace(self.locked, tag=None, version="3.11.7", commit="b" * 40)
+        dependency = self.root / "dependencies.json"
+        dependency.write_text(json.dumps({"sdl": asdict(self.locked)}), encoding="utf-8")
+        original_lock = dependency.read_bytes()
+        report = {"verified": True}
+
+        def verify_temporary_archive(path):
+            self.assertTrue(path.is_file())
+            self.assertEqual(path.suffix, ".zip")
+            self.assertTrue(path.is_relative_to(self.root / "build"))
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(archive.namelist(), ["libSDL3.so.0"])
+            return report
+
+        with (
+            patch.object(package, "ROOT", self.root),
+            patch.object(package, "verify_path", side_effect=verify_temporary_archive) as verify_mock,
+        ):
+            release, release_report = package.package_target(self.prefix, self.locked)
+            release_bytes = release.read_bytes()
+            artifact, override_report = package.package_target(self.prefix, override)
+
+        self.assertEqual(verify_mock.call_count, 2)
+        self.assertEqual(release_report, report)
+        self.assertEqual(override_report, report)
+        self.assertEqual(release.name, "libsdl3-3.8.9-r1-linux-x64.zip")
+        self.assertEqual(artifact.name, f"libsdl3-3.11.7-{override.commit[:12]}-linux-x64.zip")
+        self.assertEqual(release.read_bytes(), release_bytes)
+        self.assertEqual(dependency.read_bytes(), original_lock)
+        with zipfile.ZipFile(artifact) as archive:
+            self.assertEqual(archive.namelist(), ["libSDL3.so.0"])
+            info = archive.getinfo("libSDL3.so.0")
+            self.assertEqual((info.external_attr >> 16) & 0o170000, stat.S_IFREG)
+            self.assertEqual(archive.read("libSDL3.so.0"), b"SDL runtime fixture")
+        checksums = (self.root / "dist/SHA256SUMS").read_text(encoding="utf-8")
+        for path in (release, artifact):
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertIn(f"{digest}  {path.name}\n", checksums)
+        self.assertEqual(list((self.root / "build").iterdir()), [])
+
+    def test_verification_failure_keeps_published_artifact_and_checksums(self):
+        with (
+            patch.object(package, "ROOT", self.root),
+            patch.object(package, "verify_path", return_value={}),
+        ):
+            artifact, _ = package.package_target(self.prefix, self.locked)
+        original_artifact = artifact.read_bytes()
+        checksums = self.root / "dist/SHA256SUMS"
+        original_checksums = checksums.read_bytes()
+        (self.prefix / "lib/libSDL3.so.0.8.9").write_bytes(b"new unverified library")
+
+        def reject_archive(path):
+            self.assertTrue(path.is_file())
+            self.assertEqual(path.suffix, ".zip")
+            self.assertTrue(path.is_relative_to(self.root / "build"))
+            self.assertEqual(artifact.read_bytes(), original_artifact)
+            raise RuntimeError("Fixture verification failure")
+
+        with (
+            patch.object(package, "ROOT", self.root),
+            patch.object(package, "verify_path", side_effect=reject_archive),
+            self.assertRaisesRegex(RuntimeError, "Fixture verification failure"),
+        ):
+            package.package_target(self.prefix, self.locked)
+
+        self.assertEqual(artifact.read_bytes(), original_artifact)
+        self.assertEqual(checksums.read_bytes(), original_checksums)
+        self.assertEqual(list((self.root / "build").iterdir()), [])
+        self.assertEqual(
+            sorted(path.name for path in (self.root / "dist").iterdir()),
+            [".lock", "SHA256SUMS", artifact.name],
+        )
+
+    def test_checksum_promotion_failure_restores_previous_delivery(self):
+        with (
+            patch.object(package, "ROOT", self.root),
+            patch.object(package, "verify_path", return_value={}),
+        ):
+            artifact, _ = package.package_target(self.prefix, self.locked)
+        original_artifact = artifact.read_bytes()
+        checksums = self.root / "dist/SHA256SUMS"
+        original_checksums = checksums.read_bytes()
+        (self.prefix / "lib/libSDL3.so.0.8.9").write_bytes(b"new verified library")
+        replace_path = Path.replace
+
+        def reject_checksum_promotion(path, destination):
+            if path.parent.name == "incoming" and path.name == "SHA256SUMS":
+                raise OSError("Fixture checksum promotion failure")
+            return replace_path(path, destination)
+
+        for spec in (self.locked, replace(self.locked, tag=None, commit="b" * 40)):
+            with (
+                self.subTest(tag=spec.tag),
+                patch.object(package, "ROOT", self.root),
+                patch.object(package, "verify_path", return_value={}),
+                patch.object(Path, "replace", reject_checksum_promotion),
+                self.assertRaisesRegex(OSError, "Fixture checksum promotion failure"),
+            ):
+                package.package_target(self.prefix, spec)
+            self.assertEqual(artifact.read_bytes(), original_artifact)
+            self.assertEqual(checksums.read_bytes(), original_checksums)
+            self.assertEqual(
+                sorted(path.name for path in (self.root / "dist").iterdir()),
+                [".lock", "SHA256SUMS", artifact.name],
+            )
+            self.assertEqual(list((self.root / "build").iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

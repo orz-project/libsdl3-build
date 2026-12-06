@@ -1,0 +1,8 @@
+{
+    "linux-x64": {
+        "system": "linux",
+        "cpu": "x86_64",
+        "library": "libSDL3.so.0",
+        "glibcMax": "2.43"
+    }
+}
