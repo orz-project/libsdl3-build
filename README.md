@@ -108,3 +108,7 @@ python3 -m libsdl3_build verify --path "$SDL_ARTIFACT"
 ```sh
 python3 -m unittest discover -s tests -v
 ```
+
+## 许可证
+
+见 [LICENSE](LICENSE)，第三方组件许可证见 `licenses/`。
