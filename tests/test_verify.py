@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from libsdl3_build import verify
 
@@ -15,6 +15,29 @@ class VerifyTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+
+    def test_load_smoke_checks_registered_drivers_and_always_quits(self):
+        cases = (
+            ((b"wayland", b"x11"), (b"vulkan", b"software"), None),
+            ((b"wayland", b"x11"), (b"software",), "Vulkan renderer is not registered"),
+            ((b"x11",), (b"vulkan",), "X11 and Wayland"),
+            ((b"wayland",), (b"vulkan",), "X11 and Wayland"),
+        )
+        for video, renderers, error in cases:
+            runtime = Mock()
+            runtime.SDL_GetVersion.return_value = 3004022
+            runtime.SDL_Init.return_value = True
+            runtime.SDL_GetNumVideoDrivers.return_value = len(video)
+            runtime.SDL_GetVideoDriver.side_effect = video
+            runtime.SDL_GetNumRenderDrivers.return_value = len(renderers)
+            runtime.SDL_GetRenderDriver.side_effect = renderers
+            with self.subTest(video=video, renderers=renderers), patch.object(verify.ctypes, "CDLL", return_value=runtime):
+                if error is None:
+                    self.assertEqual(verify._smoke_load(self.root / "libSDL3.so.0"), "3.4.22")
+                else:
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        verify._smoke_load(self.root / "libSDL3.so.0")
+                runtime.SDL_Quit.assert_called_once_with()
 
     def test_verify_rejects_extra_files_in_zip(self):
         archive_path = self.root / "extra.zip"

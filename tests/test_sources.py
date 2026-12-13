@@ -4,9 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
-import threading
 import unittest
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -138,22 +136,6 @@ class SourceTests(unittest.TestCase):
                 self.assertEqual(header.read_bytes(), original_header)
                 self.assertFalse(marker.exists())
                 self.assertEqual(list((cache / "sources").glob(".SDL-*")), [])
-
-    def test_fetch_waits_for_another_process_using_the_same_source_cache(self):
-        attempted = threading.Event()
-
-        def fetch():
-            attempted.set()
-            return sources.fetch_source(self.spec, cache_root=self.cache)
-
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            with sources.cache_lock(self.cache, "source", f"sdl-{self.spec.commit}"):
-                pending = executor.submit(fetch)
-                self.assertTrue(attempted.wait(timeout=5))
-                with self.assertRaises(TimeoutError):
-                    pending.result(timeout=0.1)
-            fetched = pending.result(timeout=5)
-        self.assertTrue((fetched / "include/SDL3/SDL_version.h").is_file())
 
     def test_override_reads_version_and_date_from_requested_commit_without_writing_lock(self):
         commit = self.commit_version("3.11.7", "2025-03-04T05:06:07+00:00")

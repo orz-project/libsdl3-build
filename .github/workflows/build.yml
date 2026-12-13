@@ -5,23 +5,28 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      mode:
-        description: Run mode
+      update:
+        description: Update the dependency snapshot
+        type: boolean
+        required: true
+        default: false
+      build:
+        description: Build policy
         type: choice
         required: true
-        default: build only
+        default: always
         options:
-          - build only
-          - update only
-          - update&build
+          - always
+          - never
+          - only build after updates
       publish:
         description: Release publishing policy
         type: choice
         required: true
-        default: never publish
+        default: never
         options:
-          - Always publish
-          - never publish
+          - always
+          - never
           - only publish after updates
       sdl_commit:
         description: Optional SDL commit SHA
@@ -56,7 +61,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Update SDL release snapshot
         id: update
-        if: github.event_name == 'workflow_dispatch' && inputs.mode != 'build only'
+        if: github.event_name == 'workflow_dispatch' && inputs.update
         run: |
           set -euo pipefail
           python3 -m libsdl3_build update --write
@@ -67,8 +72,10 @@ jobs:
           fi
       - name: Reject publishing an unpinned sdl_commit override
         if: >-
-          github.event_name == 'workflow_dispatch' && inputs.mode != 'update only' &&
-          inputs.sdl_commit != '' && (inputs.publish == 'Always publish' ||
+          github.event_name == 'workflow_dispatch' && inputs.sdl_commit != '' &&
+          (inputs.build == 'always' ||
+          (inputs.build == 'only build after updates' && steps.update.outputs.changed == 'true')) &&
+          (inputs.publish == 'always' ||
           (inputs.publish == 'only publish after updates' && steps.update.outputs.changed == 'true'))
         run: |
           echo 'Cannot publish a GitHub Release with a temporary sdl_commit override.' >&2
@@ -90,7 +97,10 @@ jobs:
 
   build:
     needs: prepare
-    if: github.event_name != 'workflow_dispatch' || inputs.mode != 'update only'
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.build == 'always' ||
+      (inputs.build == 'only build after updates' && needs.prepare.outputs.changed == 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     outputs:
@@ -164,7 +174,7 @@ jobs:
     needs: [prepare, build]
     if: >-
       needs.build.result == 'success' && github.event_name == 'workflow_dispatch' &&
-      (inputs.publish == 'Always publish' ||
+      (inputs.publish == 'always' ||
       (inputs.publish == 'only publish after updates' && needs.prepare.outputs.changed == 'true'))
     runs-on: ubuntu-26.04
     permissions:

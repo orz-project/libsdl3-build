@@ -100,6 +100,8 @@ def package_target(prefix: Path, spec: SdlSource) -> tuple[Path, dict]:
         with zipfile.ZipFile(temporary, "w") as archive:
             _zip_entry(archive, runtime_file, Path(target.library))
         report = verify_path(temporary)
+        if report["version"] != spec.version:
+            raise RuntimeError(f"Packaged SDL version {report['version']} does not match {spec.version}")
         _promote_package(temporary, artifact)
         return artifact, report
     finally:

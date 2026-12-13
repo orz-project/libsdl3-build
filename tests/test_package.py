@@ -38,7 +38,8 @@ class PackageTests(unittest.TestCase):
         dependency = self.root / "dependencies.json"
         dependency.write_text(json.dumps({"sdl": asdict(self.locked)}), encoding="utf-8")
         original_lock = dependency.read_bytes()
-        report = {"verified": True}
+        reports = [{"version": spec.version} for spec in (self.locked, override)]
+        pending = iter(reports)
 
         def verify_temporary_archive(path):
             self.assertTrue(path.is_file())
@@ -46,7 +47,7 @@ class PackageTests(unittest.TestCase):
             self.assertTrue(path.is_relative_to(self.root / "build"))
             with zipfile.ZipFile(path) as archive:
                 self.assertEqual(archive.namelist(), ["libSDL3.so.0"])
-            return report
+            return next(pending)
 
         with (
             patch.object(package, "ROOT", self.root),
@@ -57,8 +58,7 @@ class PackageTests(unittest.TestCase):
             artifact, override_report = package.package_target(self.prefix, override)
 
         self.assertEqual(verify_mock.call_count, 2)
-        self.assertEqual(release_report, report)
-        self.assertEqual(override_report, report)
+        self.assertEqual([release_report, override_report], reports)
         self.assertEqual(release.name, "libsdl3-3.8.9-r1-linux-x64.zip")
         self.assertEqual(artifact.name, f"libsdl3-3.11.7-{override.commit[:12]}-linux-x64.zip")
         self.assertEqual(release.read_bytes(), release_bytes)
@@ -74,10 +74,20 @@ class PackageTests(unittest.TestCase):
             self.assertIn(f"{digest}  {path.name}\n", checksums)
         self.assertEqual(list((self.root / "build").iterdir()), [])
 
+    def test_mismatched_library_version_is_rejected_before_promotion(self):
+        with (
+            patch.object(package, "ROOT", self.root),
+            patch.object(package, "verify_path", return_value={"version": "3.8.8"}),
+            self.assertRaisesRegex(RuntimeError, "3.8.8 does not match 3.8.9"),
+        ):
+            package.package_target(self.prefix, self.locked)
+        self.assertEqual(list((self.root / "dist").iterdir()), [])
+        self.assertEqual(list((self.root / "build").iterdir()), [])
+
     def test_verification_failure_keeps_published_artifact_and_checksums(self):
         with (
             patch.object(package, "ROOT", self.root),
-            patch.object(package, "verify_path", return_value={}),
+            patch.object(package, "verify_path", return_value={"version": self.locked.version}),
         ):
             artifact, _ = package.package_target(self.prefix, self.locked)
         original_artifact = artifact.read_bytes()
@@ -110,7 +120,7 @@ class PackageTests(unittest.TestCase):
     def test_checksum_promotion_failure_restores_previous_delivery(self):
         with (
             patch.object(package, "ROOT", self.root),
-            patch.object(package, "verify_path", return_value={}),
+            patch.object(package, "verify_path", return_value={"version": self.locked.version}),
         ):
             artifact, _ = package.package_target(self.prefix, self.locked)
         original_artifact = artifact.read_bytes()
@@ -128,7 +138,7 @@ class PackageTests(unittest.TestCase):
             with (
                 self.subTest(tag=spec.tag),
                 patch.object(package, "ROOT", self.root),
-                patch.object(package, "verify_path", return_value={}),
+                patch.object(package, "verify_path", return_value={"version": spec.version}),
                 patch.object(Path, "replace", reject_checksum_promotion),
                 self.assertRaisesRegex(OSError, "Fixture checksum promotion failure"),
             ):

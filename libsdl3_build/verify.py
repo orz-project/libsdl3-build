@@ -22,38 +22,97 @@ SYSTEM_LIBRARIES = {
 }
 
 REQUIRED_SYMBOLS = {
-    "SDL_GetVersion",
-    "SDL_Init",
-    "SDL_Quit",
+    "SDL_BlitSurface",
+    "SDL_CreateProperties",
+    "SDL_CreateSurfaceFrom",
+    "SDL_CreateSystemCursor",
     "SDL_CreateWindow",
+    "SDL_CreateWindowWithProperties",
+    "SDL_DestroyCursor",
+    "SDL_DestroyProperties",
+    "SDL_DestroySurface",
+    "SDL_DestroyWindow",
+    "SDL_GetClipboardText",
+    "SDL_GetCurrentVideoDriver",
+    "SDL_GetDisplayContentScale",
+    "SDL_GetDisplayForPoint",
+    "SDL_GetDisplayForWindow",
+    "SDL_GetDisplayUsableBounds",
+    "SDL_GetDisplays",
+    "SDL_GetError",
+    "SDL_GetNumRenderDrivers",
+    "SDL_GetNumVideoDrivers",
+    "SDL_GetNumberProperty",
+    "SDL_GetPointerProperty",
+    "SDL_GetPrimaryDisplay",
+    "SDL_GetRenderDriver",
+    "SDL_GetStringProperty",
+    "SDL_GetVersion",
+    "SDL_GetVideoDriver",
+    "SDL_GetWindowDisplayScale",
+    "SDL_GetWindowFlags",
+    "SDL_GetWindowID",
+    "SDL_GetWindowPosition",
     "SDL_GetWindowProperties",
-    "SDL_Vulkan_CreateSurface",
-    "SDL_Vulkan_GetInstanceExtensions",
-    "SDL_PushEvent",
-    "SDL_PollEvent",
-    "SDL_SetClipboardText",
-    "SDL_StartTextInput",
-    "SDL_SetWindowFullscreen",
-    "SDL_SetWindowMinimumSize",
-    "SDL_SetWindowAlwaysOnTop",
+    "SDL_GetWindowSize",
+    "SDL_GetWindowSizeInPixels",
+    "SDL_GetWindowSurface",
+    "SDL_GetWindows",
+    "SDL_HideWindow",
+    "SDL_Init",
     "SDL_MaximizeWindow",
     "SDL_MinimizeWindow",
-    "SDL_CreateSystemCursor",
+    "SDL_OpenURL",
+    "SDL_PollEvent",
+    "SDL_PushEvent",
+    "SDL_Quit",
+    "SDL_RaiseWindow",
+    "SDL_RegisterEvents",
+    "SDL_RestoreWindow",
+    "SDL_SetBooleanProperty",
+    "SDL_SetClipboardText",
     "SDL_SetCursor",
+    "SDL_SetHint",
+    "SDL_SetNumberProperty",
+    "SDL_SetPointerProperty",
+    "SDL_SetStringProperty",
+    "SDL_SetSurfaceBlendMode",
+    "SDL_SetTextInputArea",
+    "SDL_SetWindowAlwaysOnTop",
+    "SDL_SetWindowFullscreen",
     "SDL_SetWindowIcon",
+    "SDL_SetWindowMinimumSize",
+    "SDL_SetWindowPosition",
+    "SDL_SetWindowSize",
+    "SDL_ShowFileDialogWithProperties",
+    "SDL_ShowOpenFileDialog",
+    "SDL_ShowOpenFolderDialog",
+    "SDL_ShowSaveFileDialog",
+    "SDL_ShowSimpleMessageBox",
+    "SDL_ShowWindow",
+    "SDL_StartTextInput",
+    "SDL_StopTextInput",
+    "SDL_UpdateWindowSurface",
+    "SDL_Vulkan_CreateSurface",
+    "SDL_Vulkan_DestroySurface",
+    "SDL_Vulkan_GetInstanceExtensions",
+    "SDL_Vulkan_GetVkGetInstanceProcAddr",
+    "SDL_Vulkan_LoadLibrary",
+    "SDL_Vulkan_UnloadLibrary",
+    "SDL_WaitEventTimeout",
+    "SDL_free",
+    "SDL_strnlen",
 }
 
 DISABLED_FEATURE_MACROS = {
     "SDL_AUDIO_DISABLED",
     "SDL_GPU_DISABLED",
-    "SDL_RENDER_DISABLED",
     "SDL_CAMERA_DISABLED",
     "SDL_JOYSTICK_DISABLED",
     "SDL_HAPTIC_DISABLED",
     "SDL_HIDAPI_DISABLED",
     "SDL_POWER_DISABLED",
     "SDL_SENSOR_DISABLED",
-    "SDL_DIALOG_DISABLED",
 }
 
 DYNAMIC_FEATURE_MACROS = {
@@ -185,6 +244,7 @@ def _check_build_config_header(config: Path) -> dict:
         "SDL_VIDEO_DRIVER_WAYLAND",
         "SDL_VIDEO_DRIVER_X11",
         "SDL_VIDEO_VULKAN",
+        "SDL_VIDEO_RENDER_VULKAN",
         "SDL_USE_IME",
         "HAVE_DBUS_DBUS_H",
         "HAVE_IBUS_IBUS_H",
@@ -208,12 +268,16 @@ def _check_build_config_header(config: Path) -> dict:
     for macro in DISABLED_FEATURE_MACROS:
         if not re.search(rf"^#define {macro}\s+1\s*$", text, re.MULTILINE):
             raise RuntimeError(f"Unneeded SDL feature was not disabled: {macro}")
+    for macro in ("SDL_DIALOG_DISABLED", "SDL_DIALOG_DUMMY", "SDL_RENDER_DISABLED"):
+        if re.search(rf"^#define {macro}\s+1\s*$", text, re.MULTILINE):
+            raise RuntimeError(f"Required SDL subsystem is unavailable in the built configuration: {macro}")
     if not re.search(r"^#define SDL_TRAY_DUMMY\s+1\s*$", text, re.MULTILINE):
         raise RuntimeError("SDL tray support was not reduced to its dummy implementation")
     return {
-        "enabledSubsystems": ["VIDEO"],
+        "enabledSubsystems": ["VIDEO", "DIALOG", "RENDER"],
         "videoDrivers": ["WAYLAND", "X11"],
         "vulkan": True,
+        "vulkanRenderer": True,
         "ime": True,
         "disabledSubsystems": sorted(
             name.removeprefix("SDL_").removesuffix("_DISABLED")
@@ -223,7 +287,7 @@ def _check_build_config_header(config: Path) -> dict:
     }
 
 
-def _smoke_load(library: Path) -> None:
+def _smoke_load(library: Path) -> str:
     runtime = ctypes.CDLL(str(library))
     runtime.SDL_GetVersion.argtypes = []
     runtime.SDL_GetVersion.restype = ctypes.c_int
@@ -231,11 +295,31 @@ def _smoke_load(library: Path) -> None:
     runtime.SDL_Init.restype = ctypes.c_bool
     runtime.SDL_Quit.argtypes = []
     runtime.SDL_Quit.restype = None
-    if runtime.SDL_GetVersion() <= 0:
-        raise RuntimeError("SDL_GetVersion returned an invalid version")
+    runtime.SDL_GetNumVideoDrivers.argtypes = []
+    runtime.SDL_GetNumVideoDrivers.restype = ctypes.c_int
+    runtime.SDL_GetVideoDriver.argtypes = [ctypes.c_int]
+    runtime.SDL_GetVideoDriver.restype = ctypes.c_char_p
+    runtime.SDL_GetNumRenderDrivers.argtypes = []
+    runtime.SDL_GetNumRenderDrivers.restype = ctypes.c_int
+    runtime.SDL_GetRenderDriver.argtypes = [ctypes.c_int]
+    runtime.SDL_GetRenderDriver.restype = ctypes.c_char_p
+    version = runtime.SDL_GetVersion()
+    major, remainder = divmod(version, 1_000_000)
+    minor, micro = divmod(remainder, 1_000)
+    if major != 3:
+        raise RuntimeError(f"SDL_GetVersion returned an invalid SDL3 version: {version}")
     if not runtime.SDL_Init(0):
         raise RuntimeError("SDL_Init(0) failed")
-    runtime.SDL_Quit()
+    try:
+        video = {runtime.SDL_GetVideoDriver(index) for index in range(runtime.SDL_GetNumVideoDrivers())}
+        if not {b"x11", b"wayland"}.issubset(video):
+            raise RuntimeError("SDL must register both X11 and Wayland video drivers")
+        renderers = {runtime.SDL_GetRenderDriver(index) for index in range(runtime.SDL_GetNumRenderDrivers())}
+        if b"vulkan" not in renderers:
+            raise RuntimeError("SDL Vulkan renderer is not registered")
+        return f"{major}.{minor}.{micro}"
+    finally:
+        runtime.SDL_Quit()
 
 
 def verify_path(path: Path) -> dict:
@@ -245,13 +329,13 @@ def verify_path(path: Path) -> dict:
     try:
         feature_config = load_build_config()
         report = _check_library(library)
-        _smoke_load(library)
+        report["version"] = _smoke_load(library)
         report["features"] = {
             option: value
             for option, value in feature_config["cmakeOptions"].items()
             if option.startswith("SDL_")
         }
-        report["smokeTest"] = "SDL_Init(0), SDL_GetVersion, SDL_Quit passed"
+        report["smokeTest"] = "SDL_Init(0), SDL_GetVersion, X11, Wayland, Vulkan renderer registration, SDL_Quit passed"
         return report
     finally:
         if temporary is not None:

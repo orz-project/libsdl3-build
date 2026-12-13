@@ -116,7 +116,6 @@ def build_target(*, sdl_commit: str | None = None) -> dict:
             f"-DCMAKE_C_FLAGS_{build_type.upper()}=",
             f"-DCMAKE_EXE_LINKER_FLAGS={shlex.join(ld_flags)}",
             f"-DCMAKE_SHARED_LINKER_FLAGS={shlex.join(ld_flags)}",
-            "-DSDL_VENDOR_INFO=NullPlayer",
         ]
         cmake_args.extend(f"-D{name}={value}" for name, value in options.items())
         run_cmd(cmake_args, cwd=ROOT)

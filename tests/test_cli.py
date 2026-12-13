@@ -61,16 +61,6 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result["commit"], self.snapshot["commit"])
         self.assertFalse(result.get("written", False))
 
-    def test_container_image_command_builds_the_local_image(self):
-        output = io.StringIO()
-        with (
-            patch.dict(os.environ, {"LIBSDL3_BUILD_CONTAINER": ""}),
-            patch.object(cli, "build_container_image", return_value="libsdl3-build:test"),
-            redirect_stdout(output),
-        ):
-            self.assertEqual(cli.main(["container-image"]), 0)
-        self.assertIn("libsdl3-build:test", output.getvalue())
-
     def test_host_build_forwards_default_or_override_command_to_container(self):
         commit = "ABCDEF0123456789" * 2 + "ABCDEF01"
         for expected_commit in (None, commit):

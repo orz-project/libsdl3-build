@@ -125,18 +125,15 @@ def load_build_config(path=ROOT / "build-config.json") -> dict:
     required_off = {
         "SDL_AUDIO",
         "SDL_GPU",
-        "SDL_RENDER",
         "SDL_CAMERA",
         "SDL_JOYSTICK",
         "SDL_HAPTIC",
         "SDL_HIDAPI",
         "SDL_POWER",
         "SDL_SENSOR",
-        "SDL_DIALOG",
         "SDL_TRAY",
         "SDL_OPENGL",
         "SDL_OPENGLES",
-        "SDL_RENDER_VULKAN",
         "SDL_KMSDRM",
         "SDL_OFFSCREEN",
         "SDL_DUMMYVIDEO",
@@ -145,6 +142,9 @@ def load_build_config(path=ROOT / "build-config.json") -> dict:
         "SDL_EXAMPLES",
     }
     required_on = {
+        "SDL_RENDER",
+        "SDL_RENDER_VULKAN",
+        "SDL_DIALOG",
         "SDL_VIDEO",
         "SDL_VULKAN",
         "SDL_WAYLAND",
@@ -158,7 +158,7 @@ def load_build_config(path=ROOT / "build-config.json") -> dict:
     if any(options.get(option) != "OFF" for option in required_off):
         raise ValueError("The SDL profile must keep unneeded media and test features disabled")
     if any(options.get(option) != "ON" for option in required_on):
-        raise ValueError("The SDL profile must include Linux window, Wayland, X11, and Vulkan support")
+        raise ValueError("The SDL profile must include Linux window, dialog, Wayland, X11, Vulkan, and Vulkan renderer support")
     if options.get("SDL_SHARED") != "ON" or options.get("SDL_STATIC") != "OFF":
         raise ValueError("The SDL profile must build only a shared runtime")
     return config
