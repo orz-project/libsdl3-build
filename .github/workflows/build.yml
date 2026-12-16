@@ -1,224 +1,298 @@
 name: libsdl3 build
 
 on:
-  push:
-  pull_request:
-  workflow_dispatch:
-    inputs:
-      update:
-        description: Update the dependency snapshot
-        type: boolean
-        required: true
-        default: false
-      build:
-        description: Build policy
-        type: choice
-        required: true
-        default: always
-        options:
-          - always
-          - never
-          - only build after updates
-      publish:
-        description: Release publishing policy
-        type: choice
-        required: true
-        default: never
-        options:
-          - always
-          - never
-          - only publish after updates
-      sdl_commit:
-        description: Optional SDL commit SHA
-        type: string
-        required: false
-        default: ''
+    workflow_dispatch:
+        inputs:
+            update:
+                description: Update the dependency snapshot
+                type: boolean
+                required: true
+                default: false
+            build:
+                description: Build policy
+                type: choice
+                required: true
+                default: always
+                options:
+                    - always
+                    - never
+                    - only build after updates
+            publish:
+                description: Release publishing policy
+                type: choice
+                required: true
+                default: never
+                options:
+                    - always
+                    - never
+                    - only publish after updates
+            sdl_commit:
+                description: Optional SDL commit SHA or ref
+                type: string
+                required: false
+                default: ""
+    schedule:
+        - cron: "30 20 * * *"
 
 permissions:
-  contents: read
+    contents: read
 
 concurrency:
-  group: libsdl3-build-${{ github.ref }}
-  cancel-in-progress: true
+    group: libsdl3-build-${{ github.ref }}
+    cancel-in-progress: true
 
 jobs:
-  test:
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@v7
-      - name: Run unit tests
-        run: python3 -m unittest discover -s tests -v
+    test:
+        runs-on: ubuntu-26.04
+        steps:
+            - uses: actions/checkout@v7
+            - name: Run unit tests
+              run: python3 -m unittest discover -s tests -v
 
-  prepare:
-    needs: test
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: write
-    outputs:
-      changed: ${{ steps.update.outputs.changed || 'false' }}
-      commit: ${{ steps.meta.outputs.commit }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: Update SDL release snapshot
-        id: update
-        if: github.event_name == 'workflow_dispatch' && inputs.update
-        run: |
-          set -euo pipefail
-          python3 -m libsdl3_build update --write
-          if git diff --quiet -- dependencies.json; then
-            echo 'changed=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'changed=true' >> "$GITHUB_OUTPUT"
-          fi
-      - name: Reject publishing an unpinned sdl_commit override
+    prepare:
+        needs: test
+        runs-on: ubuntu-26.04
+        permissions:
+            contents: write
+        outputs:
+            changed: ${{ steps.update.outputs.changed || 'false' }}
+            commit: ${{ steps.revision.outputs.commit }}
+            sdl_commit: ${{ steps.meta.outputs.sdl_commit }}
+            sdl_version: ${{ steps.meta.outputs.sdl_version }}
+            release_tag: ${{ steps.meta.outputs.release_tag }}
+        steps:
+            - uses: actions/checkout@v7
+            - name: Restore SDL metadata source cache
+              uses: actions/cache@v6
+              with:
+                  path: .cache/sources
+                  key: libsdl3-prepare-sources-${{ hashFiles('dependencies.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+                  restore-keys: libsdl3-prepare-sources-
+            - name: Update SDL release snapshot
+              id: update
+              if: github.event_name == 'schedule' || inputs.update
+              run: |
+                  set -euo pipefail
+                  python3 -m libsdl3_build update --write
+                  if git diff --quiet -- dependencies.json; then
+                    echo 'changed=false' >> "$GITHUB_OUTPUT"
+                  else
+                    echo 'changed=true' >> "$GITHUB_OUTPUT"
+                  fi
+            - name: Resolve SDL build metadata
+              id: meta
+              env:
+                  SDL_COMMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.sdl_commit || '' }}
+              run: |
+                  python3 - <<'PY' >> "$GITHUB_OUTPUT"
+                  import contextlib
+                  import os
+                  import sys
+
+                  from libsdl3_build.config import load_source
+                  from libsdl3_build.sources import resolve_commit
+
+                  spec = load_source()
+                  if os.environ["SDL_COMMIT"]:
+                      with contextlib.redirect_stdout(sys.stderr):
+                          spec = resolve_commit(os.environ["SDL_COMMIT"], spec)
+                  print(f"sdl_commit={spec.commit}")
+                  print(f"sdl_version={spec.version}")
+                  print(f"release_tag={spec.artifact_id}")
+                  PY
+            - name: Preserve the dependency snapshot before any build
+              if: steps.update.outputs.changed == 'true'
+              env:
+                  BRANCH: ${{ github.ref_name }}
+              run: |
+                  set -euo pipefail
+                  git config user.name libsdl3-build
+                  git config user.email libsdl3-build@users.noreply.github.com
+                  git add dependencies.json
+                  git commit -m 'Update SDL release snapshot'
+                  git push origin "HEAD:$BRANCH"
+            - name: Record build commit
+              id: revision
+              run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+    build:
+        needs: prepare
         if: >-
-          github.event_name == 'workflow_dispatch' && inputs.sdl_commit != '' &&
-          (inputs.build == 'always' ||
-          (inputs.build == 'only build after updates' && steps.update.outputs.changed == 'true')) &&
-          (inputs.publish == 'always' ||
-          (inputs.publish == 'only publish after updates' && steps.update.outputs.changed == 'true'))
-        run: |
-          echo 'Cannot publish a GitHub Release with a temporary sdl_commit override.' >&2
-          exit 1
-      - name: Preserve the dependency snapshot before any build
-        if: steps.update.outputs.changed == 'true'
-        env:
-          BRANCH: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          git config user.name libsdl3-build
-          git config user.email libsdl3-build@users.noreply.github.com
-          git add dependencies.json
-          git commit -m 'Update SDL release snapshot'
-          git push origin "HEAD:$BRANCH"
-      - name: Record build commit
-        id: meta
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            github.event_name == 'schedule' ||
+            (github.event_name == 'workflow_dispatch' &&
+             (inputs.build == 'always' ||
+              (inputs.build == 'only build after updates' && needs.prepare.outputs.changed == 'true')))
+        runs-on: ubuntu-26.04
+        timeout-minutes: 180
+        strategy:
+            fail-fast: false
+            matrix:
+                target:
+                    - linux-x64
+                    - windows-x64
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  ref: ${{ needs.prepare.outputs.commit }}
 
-  build:
-    needs: prepare
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.build == 'always' ||
-      (inputs.build == 'only build after updates' && needs.prepare.outputs.changed == 'true')
-    runs-on: ubuntu-26.04
-    timeout-minutes: 180
-    outputs:
-      release_tag: ${{ steps.meta.outputs.release_tag }}
-      sdl_version: ${{ steps.meta.outputs.sdl_version }}
-      sdl_commit: ${{ steps.meta.outputs.sdl_commit }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.commit }}
+            - name: Restore Docker build image cache
+              id: docker-cache
+              uses: actions/cache@v6
+              with:
+                  path: .docker-cache/image.tar
+                  key: libsdl3-docker-${{ hashFiles('Dockerfile') }}
 
-      - name: Read locked SDL release metadata
-        id: meta
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          from libsdl3_build.config import load_source
+            - name: Load or build Docker build image
+              id: image
+              env:
+                  DOCKER_CACHE_HIT: ${{ steps.docker-cache.outputs.cache-hit }}
+              run: |
+                  set -euo pipefail
+                  if [ "$DOCKER_CACHE_HIT" = "true" ] && [ -f .docker-cache/image.tar ]; then
+                    docker load -i .docker-cache/image.tar
+                  fi
+                  image=$(python3 -m libsdl3_build container-image | tee /dev/stderr | tail -n 1)
+                  if [ "$DOCKER_CACHE_HIT" != "true" ] || [ ! -f .docker-cache/image.tar ]; then
+                    mkdir -p .docker-cache
+                    docker save "$image" -o .docker-cache/image.tar
+                  fi
+                  image_id=$(docker image inspect --format '{{.Id}}' "$image")
+                  echo "id=${image_id#sha256:}" >> "$GITHUB_OUTPUT"
+                  echo "tag=$image" >> "$GITHUB_OUTPUT"
 
-          spec = load_source()
-          print(f"release_tag={spec.artifact_id}")
-          print(f"sdl_version={spec.version}")
-          print(f"sdl_commit={spec.commit}")
-          PY
+            - name: Restore SDL source cache
+              id: source-cache
+              uses: actions/cache@v6
+              with:
+                  path: .cache/sources/SDL-${{ needs.prepare.outputs.sdl_commit }}
+                  key: libsdl3-source-${{ needs.prepare.outputs.sdl_commit }}
 
-      - name: Restore SDL source and build cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            .cache
-            build/linux-x64
-          key: libsdl3-linux-x64-${{ github.event_name == 'workflow_dispatch' && inputs.sdl_commit || 'pinned' }}-${{ hashFiles('dependencies.json', 'build-config.json', 'Dockerfile', 'libsdl3_build/**', 'targets.json') }}
-          restore-keys: |
-            libsdl3-linux-x64-
+            - name: Report SDL source cache result
+              env:
+                  SOURCE_CACHE_HIT: ${{ steps.source-cache.outputs.cache-hit }}
+              run: echo "SDL source cache hit - ${SOURCE_CACHE_HIT:-false}"
 
-      - name: Build and verify target
-        env:
-          SDL_COMMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.sdl_commit || '' }}
-        run: |
-          set -euo pipefail
-          mkdir -p build/logs
-          args=(build)
-          if [ -n "$SDL_COMMIT" ]; then
-            args+=(--sdl-commit "$SDL_COMMIT")
-          fi
-          python3 -m libsdl3_build "${args[@]}" 2>&1 | tee build/logs/linux-x64.log
-          shopt -s nullglob
-          artifacts=(dist/libsdl3-*-linux-x64.zip)
-          test "${#artifacts[@]}" -gt 0
+            - name: Restore ccache
+              uses: actions/cache@v6
+              env:
+                  CCACHE_KEY_PREFIX: libsdl3-ccache-${{ matrix.target }}-${{ steps.image.outputs.id }}-${{ matrix.target == 'windows-x64' && hashFiles('toolchains/windows-x64-mingw-clang.cmake') || 'native' }}
+              with:
+                  path: .cache/ccache
+                  key: ${{ env.CCACHE_KEY_PREFIX }}-${{ needs.prepare.outputs.sdl_commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+                  restore-keys: ${{ env.CCACHE_KEY_PREFIX }}-
 
-      - name: Upload built artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: libsdl3-linux-x64
-          path: |
-            dist/libsdl3-*-linux-x64.zip
-            dist/SHA256SUMS
-          if-no-files-found: error
+            - name: Build and verify ${{ matrix.target }} runtime
+              env:
+                  SDL_COMMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.sdl_commit != '' && needs.prepare.outputs.sdl_commit || '' }}
+              run: |
+                  set -euo pipefail
+                  mkdir -p build/logs
+                  args=(build)
+                  if [ -n "$SDL_COMMIT" ]; then
+                    args+=(--sdl-commit "$SDL_COMMIT")
+                  fi
+                  python3 -m libsdl3_build "${args[@]}" --target "${{ matrix.target }}" 2>&1 | tee "build/logs/${{ matrix.target }}.log"
 
-      - name: Upload build logs
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: libsdl3-logs-linux-x64
-          path: |
-            build/logs/**
-            build/linux-x64/**/cmake/CMakeFiles/CMakeConfigureLog.yaml
-            build/linux-x64/**/cmake/CMakeFiles/CMakeOutput.log
-            build/linux-x64/**/cmake/CMakeFiles/CMakeError.log
-          if-no-files-found: warn
+            - name: Report ccache statistics
+              if: always() && steps.image.outputs.tag != ''
+              env:
+                  BUILD_IMAGE: ${{ steps.image.outputs.tag }}
+              run: |
+                  set -euo pipefail
+                  mkdir -p .cache/ccache build/logs
+                  # Save zeroed counters so each run reports its own cache hits and misses.
+                  docker run --rm --user "$(id -u):$(id -g)" \
+                    --entrypoint /bin/sh --env CCACHE_DIR=/ccache \
+                    --mount "type=bind,src=$PWD/.cache/ccache,dst=/ccache" \
+                    "$BUILD_IMAGE" -c 'ccache --show-stats && ccache --zero-stats' \
+                    | tee -a "build/logs/${{ matrix.target }}.log"
 
-  release:
-    needs: [prepare, build]
-    if: >-
-      needs.build.result == 'success' && github.event_name == 'workflow_dispatch' &&
-      (inputs.publish == 'always' ||
-      (inputs.publish == 'only publish after updates' && needs.prepare.outputs.changed == 'true'))
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: libsdl3-linux-x64
-          path: release-files
+            - name: Upload built ${{ matrix.target }} artifact
+              uses: actions/upload-artifact@v7
+              with:
+                  name: libsdl3-${{ matrix.target }}
+                  path: |
+                      dist/libsdl3-${{ needs.prepare.outputs.release_tag }}-${{ matrix.target }}.zip
+                      dist/SHA256SUMS
+                  if-no-files-found: error
 
-      - name: Assemble release assets
-        env:
-          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
-        run: |
-          set -euo pipefail
-          test -f "release-files/libsdl3-${RELEASE_TAG}-linux-x64.zip"
-          (cd release-files && sha256sum --strict -c SHA256SUMS)
+            - name: Upload ${{ matrix.target }} build logs
+              if: always()
+              uses: actions/upload-artifact@v7
+              with:
+                  name: libsdl3-logs-${{ matrix.target }}
+                  path: |
+                      build/logs/${{ matrix.target }}.log
+                      build/${{ matrix.target }}/**/cmake/CMakeFiles/CMakeConfigureLog.yaml
+                      build/${{ matrix.target }}/**/cmake/CMakeFiles/CMakeOutput.log
+                      build/${{ matrix.target }}/**/cmake/CMakeFiles/CMakeError.log
+                  if-no-files-found: warn
 
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
-          SDL_VERSION: ${{ needs.build.outputs.sdl_version }}
-          SDL_COMMIT: ${{ needs.build.outputs.sdl_commit }}
-          COMMIT: ${{ needs.prepare.outputs.commit }}
-        run: |
-          set -euo pipefail
-          cat > release-notes.md <<EOF
-          Release \`${RELEASE_TAG}\` (SDL \`${SDL_VERSION}\`, commit \`${SDL_COMMIT:0:12}\`, repo commit \`${COMMIT}\`)
+    release:
+        needs: [prepare, build]
+        if: >-
+            needs.build.result == 'success' &&
+            ((github.event_name == 'schedule' && needs.prepare.outputs.changed == 'true') ||
+             (github.event_name == 'workflow_dispatch' &&
+              (inputs.publish == 'always' ||
+               (inputs.publish == 'only publish after updates' && needs.prepare.outputs.changed == 'true'))))
+        runs-on: ubuntu-26.04
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/download-artifact@v8
+              with:
+                  name: libsdl3-linux-x64
+                  path: artifacts/linux-x64
 
-          ### SHA256SUMS
+            - uses: actions/download-artifact@v8
+              with:
+                  name: libsdl3-windows-x64
+                  path: artifacts/windows-x64
 
-          \`\`\`
-          $(cat release-files/SHA256SUMS)
-          \`\`\`
-          EOF
-          asset="release-files/libsdl3-${RELEASE_TAG}-linux-x64.zip"
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$asset" release-files/SHA256SUMS --clobber
-            gh release edit "$RELEASE_TAG" --notes-file release-notes.md
-          else
-            gh release create "$RELEASE_TAG" "$asset" release-files/SHA256SUMS \
-              --target "$COMMIT" \
-              --title "$RELEASE_TAG" \
-              --notes-file release-notes.md
-          fi
+            - name: Assemble and verify release assets
+              env:
+                  RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+              run: |
+                  set -euo pipefail
+                  mkdir -p release-files
+                  for target in linux-x64 windows-x64; do
+                    file="libsdl3-${RELEASE_TAG}-${target}.zip"
+                    (cd "artifacts/$target" && sha256sum "$file" | cmp - SHA256SUMS)
+                    cp "artifacts/$target/$file" "release-files/$file"
+                  done
+                  (cd release-files && sha256sum libsdl3-*.zip > SHA256SUMS && sha256sum -c SHA256SUMS)
+
+            - name: Publish GitHub Release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+                  SDL_VERSION: ${{ needs.prepare.outputs.sdl_version }}
+                  SDL_COMMIT: ${{ needs.prepare.outputs.sdl_commit }}
+                  COMMIT: ${{ needs.prepare.outputs.commit }}
+              run: |
+                  set -euo pipefail
+                  cat > release-notes.md <<EOF
+                  Release \`${RELEASE_TAG}\` (SDL \`${SDL_VERSION}\`, commit \`${SDL_COMMIT:0:12}\`, repo commit \`${COMMIT}\`)
+
+                  ### SHA256SUMS
+
+                  \`\`\`
+                  $(cat release-files/SHA256SUMS)
+                  \`\`\`
+                  EOF
+                  assets=(
+                    "release-files/libsdl3-${RELEASE_TAG}-linux-x64.zip"
+                    "release-files/libsdl3-${RELEASE_TAG}-windows-x64.zip"
+                    release-files/SHA256SUMS
+                  )
+                  if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+                    gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+                    gh release edit "$RELEASE_TAG" --notes-file release-notes.md
+                  else
+                    gh release create "$RELEASE_TAG" "${assets[@]}" \
+                      --target "$COMMIT" \
+                      --title "$RELEASE_TAG" \
+                      --notes-file release-notes.md
+                  fi

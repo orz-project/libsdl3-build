@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 from . import ROOT
-from .config import SdlSource, load_profile
+from .config import SdlSource, TargetProfile, load_profile
 from .locks import distribution_lock
 from .verify import verify_path
 
@@ -37,7 +37,7 @@ def _promote_package(temporary: Path, artifact: Path) -> None:
         incoming.mkdir()
         previous.mkdir()
         shutil.copyfile(temporary, incoming / artifact.name)
-        existing = sorted(dist.glob("libsdl3-*-linux-x64.zip"))
+        existing = sorted(dist.glob("libsdl3-*-*-x64.zip"))
         if any(path.is_symlink() or not path.is_file() for path in existing):
             raise RuntimeError("Existing SDL delivery ZIPs must be regular files")
         sums = {
@@ -76,11 +76,15 @@ def _expected_zip_name(artifact_id: str, target: str) -> str:
     return f"libsdl3-{artifact_id}-{target}.zip"
 
 
-def package_target(prefix: Path, spec: SdlSource) -> tuple[Path, dict]:
-    target = load_profile()
-    installed = prefix / "lib" / target.library
+def package_target(
+    prefix: Path, spec: SdlSource, target: TargetProfile | None = None
+) -> tuple[Path, dict]:
+    target = target or load_profile()
+    installed = prefix / target.library_dir / target.library
     if not installed.exists():
-        raise RuntimeError(f"Expected shared library {target.library} under {prefix / 'lib'}")
+        raise RuntimeError(
+            f"Expected shared library {target.library} under {prefix / target.library_dir}"
+        )
     resolved = installed.resolve()
     if not resolved.is_file() or resolved.stat().st_size <= 0:
         raise RuntimeError(f"Expected nonempty regular shared library at {resolved}")
@@ -99,7 +103,7 @@ def package_target(prefix: Path, spec: SdlSource) -> tuple[Path, dict]:
         temporary = stage / "package.zip"
         with zipfile.ZipFile(temporary, "w") as archive:
             _zip_entry(archive, runtime_file, Path(target.library))
-        report = verify_path(temporary)
+        report = verify_path(temporary, target)
         if report["version"] != spec.version:
             raise RuntimeError(f"Packaged SDL version {report['version']} does not match {spec.version}")
         _promote_package(temporary, artifact)

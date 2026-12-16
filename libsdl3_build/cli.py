@@ -16,7 +16,7 @@ from .builder import (
     run_container_command,
     run_in_container,
 )
-from .config import load_source
+from .config import load_profile, load_source
 from .process import in_build_container
 from .sources import resolve_snapshot, write_snapshot
 from .verify import verify_path
@@ -26,12 +26,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python3 -m libsdl3_build")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    build = commands.add_parser("build", help="Build and package SDL3 for Linux x64")
-    build.add_argument("--sdl-commit", help="Build a full SDL commit hash instead of dependencies.json")
+    build = commands.add_parser("build", help="Build and package SDL3 for one target")
+    build.add_argument("--target", choices=("linux-x64", "windows-x64"), default="linux-x64")
+    build.add_argument("--sdl-commit", help="Build an SDL commit SHA, branch or tag instead of dependencies.json")
 
     commands.add_parser("container-image", help="Build or reuse the Ubuntu 26.04 build image")
 
     verify = commands.add_parser("verify", help="Verify an SDL3 distribution package")
+    verify.add_argument("--target", choices=("linux-x64", "windows-x64"), default="linux-x64")
     verify.add_argument("--path", type=Path, required=True)
 
     update = commands.add_parser("update", help="Update dependencies.json to the latest SDL3 release tag")
@@ -48,9 +50,9 @@ def main(argv: list[str] | None = None) -> int:
         if platform.system() != "Linux":
             parser.error("Use a Linux host to build SDL3")
         if not in_build_container():
-            run_in_container(sdl_commit=args.sdl_commit)
+            run_in_container(target_name=args.target, sdl_commit=args.sdl_commit)
             return 0
-        receipt = build_target(sdl_commit=args.sdl_commit)
+        receipt = build_target(target_name=args.target, sdl_commit=args.sdl_commit)
         print(json.dumps(receipt, indent=4))
         return 0
 
@@ -66,9 +68,10 @@ def main(argv: list[str] | None = None) -> int:
             resolved = path.resolve()
             if not resolved.is_relative_to(ROOT.resolve()):
                 parser.error("--path must be inside the project directory for container verification")
-            run_container_command(["verify", "--path", str(resolved.relative_to(ROOT.resolve()))])
+            relative = str(resolved.relative_to(ROOT.resolve()))
+            run_container_command(["verify", "--target", args.target, "--path", relative])
             return 0
-        report = verify_path(path)
+        report = verify_path(path, load_profile(args.target))
         print(json.dumps(report, indent=4))
         return 0
 

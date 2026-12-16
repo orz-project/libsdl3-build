@@ -90,9 +90,30 @@ def resolve_commit(
     source_spec: SdlSource | None = None,
     cache_root: Path = ROOT / ".cache",
 ) -> SdlSource:
-    if not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
-        raise ValueError("--sdl-commit must be a full 40-character Git commit hash")
-    spec = replace(source_spec or load_source(), tag=None, revision=1, commit=commit.lower())
+    spec = source_spec or load_source()
+    if re.fullmatch(r"[0-9a-fA-F]{40}", commit):
+        resolved = commit.lower()
+    else:
+        require_executable("git")
+        if not commit or commit.startswith("-") or subprocess.run(
+            ["git", "check-ref-format", "--allow-onelevel", commit],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode:
+            raise ValueError("--sdl-commit must be a full Git SHA or a valid branch or tag reference")
+        if commit == "HEAD" or commit.startswith("refs/"):
+            references = [commit]
+        else:
+            references = [f"refs/heads/{commit}", f"refs/tags/{commit}"]
+        patterns = [pattern for ref in references for pattern in (ref, f"{ref}^{{}}")]
+        fetched = capture_cmd(["git", "ls-remote", "--", spec.repository, *patterns])
+        remote = dict(line.split("\t", 1)[::-1] for line in fetched.splitlines())
+        matches = [remote.get(f"{ref}^{{}}") or remote[ref] for ref in references if ref in remote]
+        if len(matches) != 1 or not re.fullmatch(r"[0-9a-f]{40}", matches[0]):
+            raise ValueError(f"Could not resolve a unique SDL commit for {commit!r}")
+        resolved = matches[0]
+    spec = replace(spec, tag=None, revision=1, commit=resolved)
     source = fetch_source(spec, cache_root)
     version = read_source_version(source)
     date = capture_cmd(["git", "-C", source, "show", "-s", "--format=%cI", spec.commit])

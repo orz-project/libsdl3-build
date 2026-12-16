@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from libsdl3_build import package
-from libsdl3_build.config import SdlSource
+from libsdl3_build.config import SdlSource, load_profile
 
 
 class PackageTests(unittest.TestCase):
@@ -41,7 +41,8 @@ class PackageTests(unittest.TestCase):
         reports = [{"version": spec.version} for spec in (self.locked, override)]
         pending = iter(reports)
 
-        def verify_temporary_archive(path):
+        def verify_temporary_archive(path, target):
+            self.assertEqual(target.name, "linux-x64")
             self.assertTrue(path.is_file())
             self.assertEqual(path.suffix, ".zip")
             self.assertTrue(path.is_relative_to(self.root / "build"))
@@ -74,6 +75,30 @@ class PackageTests(unittest.TestCase):
             self.assertIn(f"{digest}  {path.name}\n", checksums)
         self.assertEqual(list((self.root / "build").iterdir()), [])
 
+    def test_two_targets_share_snapshot_and_keep_both_checksums_on_rebuild(self):
+        linux, windows = load_profile("linux-x64"), load_profile("windows-x64")
+        dll = self.prefix / "bin" / "SDL3.dll"
+        dll.parent.mkdir()
+        dll.write_bytes(b"Windows DLL")
+        with (
+            patch.object(package, "ROOT", self.root),
+            patch.object(package, "verify_path", return_value={"version": self.locked.version}) as verify,
+        ):
+            linux_zip, _ = package.package_target(self.prefix, self.locked, linux)
+            windows_zip, _ = package.package_target(self.prefix, self.locked, windows)
+            self.assertEqual(verify.call_args.args[1], windows)
+            self.assertEqual(windows_zip.name, "libsdl3-3.8.9-r1-windows-x64.zip")
+            with zipfile.ZipFile(windows_zip) as archive:
+                self.assertEqual(archive.namelist(), ["SDL3.dll"])
+                self.assertEqual(archive.read("SDL3.dll"), dll.read_bytes())
+            package.package_target(self.prefix, self.locked, linux)
+            self.assertEqual(verify.call_args.args[1], linux)
+        expected = "".join(
+            f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
+            for path in (linux_zip, windows_zip)
+        )
+        self.assertEqual((self.root / "dist/SHA256SUMS").read_text(), expected)
+
     def test_mismatched_library_version_is_rejected_before_promotion(self):
         with (
             patch.object(package, "ROOT", self.root),
@@ -95,7 +120,8 @@ class PackageTests(unittest.TestCase):
         original_checksums = checksums.read_bytes()
         (self.prefix / "lib/libSDL3.so.0.8.9").write_bytes(b"new unverified library")
 
-        def reject_archive(path):
+        def reject_archive(path, target):
+            self.assertEqual(target.name, "linux-x64")
             self.assertTrue(path.is_file())
             self.assertEqual(path.suffix, ".zip")
             self.assertTrue(path.is_relative_to(self.root / "build"))

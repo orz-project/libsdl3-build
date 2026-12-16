@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from libsdl3_build import cli
-from libsdl3_build.config import SdlSource
+from libsdl3_build.config import SdlSource, load_profile
 from libsdl3_build.locks import file_lock, target_lock
 
 
@@ -74,7 +74,7 @@ class CliTests(unittest.TestCase):
                 patch.object(cli, "run_in_container") as container,
             ):
                 self.assertEqual(cli.main(command), 0)
-            container.assert_called_once_with(sdl_commit=expected_commit)
+            container.assert_called_once_with(target_name="linux-x64", sdl_commit=expected_commit)
 
     def test_host_verify_maps_project_path_into_container(self):
         artifact = cli.ROOT / "dist" / "libsdl3.zip"
@@ -84,7 +84,7 @@ class CliTests(unittest.TestCase):
             patch.object(cli, "verify_path") as verify,
         ):
             self.assertEqual(cli.main(["verify", "--path", str(artifact)]), 0)
-        run.assert_called_once_with(["verify", "--path", "dist/libsdl3.zip"])
+        run.assert_called_once_with(["verify", "--target", "linux-x64", "--path", "dist/libsdl3.zip"])
         verify.assert_not_called()
 
     def test_container_build_passes_default_or_override_to_builder(self):
@@ -101,7 +101,34 @@ class CliTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()),
                 ):
                     self.assertEqual(cli.main(command), 0)
-                build.assert_called_once_with(sdl_commit=commit)
+                build.assert_called_once_with(target_name="linux-x64", sdl_commit=commit)
+
+    def test_windows_build_and_verify_forward_target_and_override(self):
+        args = ["--target", "windows-x64"]
+        commit = "d" * 40
+        build_args = ["build", *args, "--sdl-commit", commit]
+        verify_args = ["verify", *args, "--path", "dist/windows.zip"]
+        with (
+            patch.dict(os.environ, {"LIBSDL3_BUILD_CONTAINER": ""}),
+            patch.object(cli.platform, "system", return_value="Linux"),
+            patch.object(cli, "run_in_container") as build,
+            patch.object(cli, "run_container_command") as verify,
+        ):
+            self.assertEqual(cli.main(build_args), 0)
+            self.assertEqual(cli.main(verify_args), 0)
+        build.assert_called_once_with(target_name="windows-x64", sdl_commit=commit)
+        verify.assert_called_once_with(verify_args)
+        with (
+            patch.dict(os.environ, {"LIBSDL3_BUILD_CONTAINER": "1"}),
+            patch.object(cli.platform, "system", return_value="Linux"),
+            patch.object(cli, "build_target", return_value={}) as build,
+            patch.object(cli, "verify_path", return_value={}) as verify,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(cli.main(build_args), 0)
+            self.assertEqual(cli.main(verify_args), 0)
+        build.assert_called_once_with(target_name="windows-x64", sdl_commit=commit)
+        verify.assert_called_once_with(cli.ROOT / "dist/windows.zip", load_profile("windows-x64"))
 
 
 class LockSafetyTests(unittest.TestCase):

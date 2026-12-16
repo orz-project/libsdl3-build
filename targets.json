@@ -3,6 +3,13 @@
         "system": "linux",
         "cpu": "x86_64",
         "library": "libSDL3.so.0",
+        "libraryDir": "lib",
         "glibcMax": "2.43"
+    },
+    "windows-x64": {
+        "system": "windows",
+        "cpu": "x86_64",
+        "library": "SDL3.dll",
+        "libraryDir": "bin"
     }
 }

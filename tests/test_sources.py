@@ -163,13 +163,39 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(dependency.read_bytes(), before)
         self.assertEqual(self.spec.commit, self.first_commit)
 
-    def test_override_rejects_incomplete_or_non_hex_commit_before_fetch(self):
+    def test_override_resolves_branch_tag_and_head_and_peels_annotated_tag(self):
+        commit = self.commit_version("3.11.7", "2025-03-04T05:06:07+00:00")
+        self.git("branch", "next")
+        self.git("tag", "-a", "preview", "-m", "Annotated preview")
+        for reference in ("next", "refs/heads/next", "preview", "refs/tags/preview", "HEAD"):
+            with self.subTest(reference=reference):
+                override = sources.resolve_commit(
+                    reference, source_spec=self.spec, cache_root=self.cache
+                )
+                self.assertEqual(override.commit, commit)
+                self.assertEqual(override.version, "3.11.7")
+                self.assertIsNone(override.tag)
+                self.assertEqual(override.artifact_id, f"3.11.7-{commit[:12]}")
+
+    def test_override_rejects_invalid_reference_before_fetch(self):
         with patch.object(sources, "fetch_source") as fetch:
-            for commit in ("HEAD", "a" * 12, "a" * 39, "a" * 41, "g" * 40, "--all"):
+            for commit in ("", "--all", "--upload-pack=evil", "next~1", "bad ref", "refs/heads/*", "next\n"):
                 with self.subTest(commit=commit), self.assertRaises(ValueError):
                     sources.resolve_commit(
                         commit, source_spec=self.spec, cache_root=self.cache
                     )
+            fetch.assert_not_called()
+
+    def test_override_rejects_missing_or_ambiguous_reference_without_fetching(self):
+        self.git("branch", "ambiguous")
+        self.git("tag", "ambiguous")
+        for reference in ("missing", "ambiguous", "a" * 12):
+            with (
+                self.subTest(reference=reference),
+                patch.object(sources, "fetch_source") as fetch,
+                self.assertRaisesRegex(ValueError, "Could not resolve a unique SDL commit"),
+            ):
+                sources.resolve_commit(reference, source_spec=self.spec, cache_root=self.cache)
             fetch.assert_not_called()
 
     def test_override_rejects_a_commit_containing_another_sdl_major_version(self):

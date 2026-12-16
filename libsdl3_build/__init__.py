@@ -1,4 +1,4 @@
-"""Build and package a minimal Linux SDL3 runtime."""
+"""Build and package minimal Linux and Windows SDL3 runtimes."""
 
 from pathlib import Path
 
